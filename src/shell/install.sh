@@ -1,7 +1,11 @@
 #!/bin/sh
 # Copyright logship LLC 2024
-# This script installs the logship agent, frontend, and database
+# Simple web-fetch logship installer script.
 set -eu
+
+CMD="${0##*/}"
+# Piped through "curl ... | sh" there is no script file name, set a default
+case "$CMD" in *.sh) ;; *) CMD='install.sh' ;; esac
 
 bold=""
 underline=""
@@ -16,7 +20,7 @@ magenta=""
 cyan=""
 white=""
 if test -t 1 && [ "${NO_COLOR:-}" != "1" ]; then
-  ncolors=$(tput colors)
+  ncolors=$(tput colors 2>/dev/null) || ncolors=0
   if test -n "$ncolors" && test "$ncolors" -ge 8; then
     bold="$(tput bold)"
     underline="$(tput smul)"
@@ -35,8 +39,8 @@ fi
 
 usage() {
   cat <<EOF
-${bold}Usage:${normal} ${blue}${CMD:=${0##*/}}${normal} ${cyan}[OPTIONS]${normal}
-  e.g. ${CMD:=${0##*/}} -adf ${green}# logship installer${normal}
+${bold}Usage:${normal} ${blue}${CMD}${normal} ${cyan}[OPTIONS]${normal}
+  e.g. ${CMD} -adf ${green}# logship installer${normal}
 
   Providing no download/install arguments will install the database, frontend, and agent.
   Run in a terminal to configure interactively, or pass ${cyan}-y${normal} (with options) for an unattended install.
@@ -48,14 +52,17 @@ ${bold}Options:${normal}
           Download and configure the logship database
   ${cyan}-f${normal}, ${cyan}--frontend${normal}
           Download and configure the logship frontend
+  ${cyan}-c${normal}, ${cyan}--cli${normal}
+          Download and install logsh, the logship command line client
 
       ${cyan}--hostname${normal}
           [default: localhost] Set the backend hostname. Accepts a full URL;
           an ${cyan}https://${normal} host is used as-is (TLS on 443).
       ${cyan}--account${normal}
-          [default: 00000000-0000-0000-0000-000000000000] Account GUID the agent ships to
+          [default: 00000000-0000-0000-0000-000000000001] Account GUID the agent ships to
       ${cyan}--registration-token${normal}
-          Agent registration token used to authenticate to the backend
+          Agent registration token used to authenticate to the backend.
+          Also read from \$LOGSHIP_REGISTRATION_TOKEN, to keep it out of your shell history.
       ${cyan}--database-port${normal}
           [default: 5000] Set the database's listen port
       ${cyan}--frontend-port${normal}
@@ -66,6 +73,8 @@ ${bold}Options:${normal}
           Overwrite existing configurations
       ${cyan}--path${normal}
           [default: /opt/logship] Set install directory
+      ${cyan}--bin-dir${normal}
+          [default: /usr/local/bin] Set the directory logsh is installed into
       ${cyan}--data-root${normal}
           [default: /logship] Set the logship data directory
       ${cyan}--preview${normal}
@@ -84,37 +93,35 @@ EOF
 }
 
 info() {
-  printf "${bold}${blue}%s:${normal} %s\n" "${CMD:=${0##*/}}" "$1"
+  printf "${bold}${blue}%s:${normal} %s\n" "$CMD" "$1"
 }
 
 verbose() {
   if [ "$opt_verbose" = 'true' ]; then
-    printf "${bold}${yellow}%s:${normal} %s\n" "${CMD:=${0##*/}}" "$1"
+    printf "${bold}${yellow}%s:${normal} %s\n" "$CMD" "$1"
   fi
 }
 
 err() {
-  printf "${bold}${red}%s:${normal}${red} %s${normal}\n" "${CMD:=${0##*/}}" "$1" >&2
+  printf "${bold}${red}%s:${normal}${red} %s${normal}\n" "$CMD" "$1" >&2
   exit 1
 }
 
-# Detect architecture
-if [ "$(uname -m)" = "x86_64" ]; then
-  architecture="x64"
-elif [ "$(uname -m)" = "aarch64" ]; then
-  architecture="arm64"
-else
-  err "Unsupported architecture: $(uname -m)"
-fi
+# Detect architecture. The same CPU is spelled differently across kernels:
+# Apple Silicon reports arm64 where Linux reports aarch64, and the BSDs report
+# amd64 where Linux reports x86_64.
+case "$(uname -m)" in
+x86_64 | amd64) architecture="x64" ;;
+aarch64 | arm64) architecture="arm64" ;;
+*) err "Unsupported architecture: $(uname -m)" ;;
+esac
 
 # Detect operating system
-if [ "$(uname -s)" = "Darwin" ]; then
-  operating_system="osx"
-elif [ "$(uname -s)" = "Linux" ]; then
-  operating_system="linux"
-else
-  err "Unsupported operating system: $(uname -s)"
-fi
+case "$(uname -s)" in
+Darwin) operating_system="osx" ;;
+Linux) operating_system="linux" ;;
+*) err "Unsupported operating system: $(uname -s)" ;;
+esac
 
 verbose_ship() {
   # Was this a waste of time? Maybe
@@ -124,17 +131,17 @@ verbose_ship() {
     printf "           ||_|     |%s[||]%s[||]%s[||]%s[||]%s[||]%s[||]%s[||]%s[||]%s[||]%s[||]%s[||]%s|%s        \n" "$blue" "$green" "$blue" "$red" "$white" "$green" "$white" "$red" "$white" "$blue" "$magenta" "$normal$bold" "$normal"
     printf "          _||_|     |%s[||]%s[||]%s[||]%s[||]%s[||]%s[||]%s[||]%s[||]%s[||]%s[||]%s[||]%s|%s___     \n" "$red" "$white" "$blue" "$magenta" "$white" "$green" "$green" "$white" "$white" "$red" "$blue" "$normal$bold" "$normal"
     printf "         |......................................................o.../     \n"
-    printf "         \........................................................./      \n"
+    printf "         \\\\........................................................./      \n"
     printf "%s_,_,~_,~')_,~')_,~')_,~')_,~')_,~')_~')_,~')_~')_,~')_,~')_,~')_,~')_,~')%s\n\n" "$bold$blue" "$normal"
   fi
 }
 
 invalid_arg() {
-  printf >&2 "${bold}${red}%s:${normal}  %s: '${yellow}%s${normal}'\n" "${CMD:=${0##*/}}" "$1" "$2"
+  printf >&2 "${bold}${red}%s:${normal}  %s: '${yellow}%s${normal}'\n" "$CMD" "$1" "$2"
   usage
   exit 2
 }
-check() { { [ "$1" != "$EOL" ] && [ "$1" != '--' ]; } || exit2 "missing argument" "$2"; } # avoid infinite loop
+check() { { [ "$1" != "$EOL" ] && [ "$1" != '--' ]; } || invalid_arg "missing argument" "$2"; } # avoid infinite loop
 
 is_valid_port() {
   printf '%s' "$1" | grep -Eq '^[0-9]+$' && [ "$1" -ge 0 ] && [ "$1" -le 65535 ]
@@ -179,11 +186,13 @@ ask_secret() {
   # ask_secret "prompt" "default" -> reads a secret without echoing it.
   # The default is never displayed (it may be sensitive); empty input keeps it.
   printf "${bold}${blue}%s${normal}: " "$1" >/dev/tty
+
   # Turn off terminal echo around the read so the value never renders.
   _stty_saved=$(stty -g </dev/tty 2>/dev/null) || _stty_saved=''
   [ -n "$_stty_saved" ] && stty -echo </dev/tty 2>/dev/null
   read -r _answer </dev/tty
   [ -n "$_stty_saved" ] && stty "$_stty_saved" </dev/tty 2>/dev/null
+
   printf '\n' >/dev/tty # echo was off, so emit the newline the user's Enter didn't
   [ -z "$_answer" ] && _answer="$2"
   printf '%s' "$_answer"
@@ -211,7 +220,7 @@ ask_port() {
 
 clean_hostname() {
   # Strip a URL scheme and any /path, leaving a bare host for display messages.
-  # e.g. "https://backend.logship.io/foo" -> "backend.logship.io"
+  # e.g. "https://example.logship.io/foo" -> "example.logship.io"
   _host="${1#http://}"
   _host="${_host#https://}"
   _host="${_host%%/*}"
@@ -232,21 +241,22 @@ backend_url() {
   esac
   _h="${_h%%/*}" # strip any path
   case "$_h" in
-  *:*) printf '%s://%s' "$_scheme" "$_h" ;;            # host already has :port
+  *:*) printf '%s://%s' "$_scheme" "$_h" ;; # host already has :port
   *) if [ "$_scheme" = 'https' ]; then
-    printf 'https://%s' "$_h"                          # https: assume 443
+    printf 'https://%s' "$_h" # https: assume 443
   else
-    printf 'http://%s:%s' "$_h" "$2"                   # http/bare: append port
+    printf 'http://%s:%s' "$_h" "$2" # http/bare: append port
   fi ;;
   esac
 }
 
 is_valid_guid() {
-  printf '%s' "$1" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+  printf '%s' "$1" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' &&
+    [ "$1" != '00000000-0000-0000-0000-000000000000' ]
 }
 
 check_guid() {
-  is_valid_guid "$1" || err "Argument value \"$1\" is not a valid account GUID (expected 8-4-4-4-12 hex)."
+  is_valid_guid "$1" || err "Argument value \"$1\" is not a valid account GUID (expected 8-4-4-4-12 hex, not all zeros)."
 }
 
 ask_guid() {
@@ -257,39 +267,28 @@ ask_guid() {
       printf '%s' "$_guid"
       return 0
     fi
-    printf "${bold}${red}Invalid GUID: '%s'. Expected 8-4-4-4-12 hex.${normal}\n" "$_guid" >/dev/tty
+    printf "${bold}${red}Invalid GUID: '%s'. Expected 8-4-4-4-12 hex, not all zeros.${normal}\n" "$_guid" >/dev/tty
   done
 }
 
-check_backend_reachable() {
-  # Warn (never fail) if this host can't reach the backend base URL "$1". The
-  # agent posts to "$1/agents/<account>/collector-client/refresh"; a scheme/port
-  # mismatch surfaces here instead of as a silent 100s timeout once it starts.
-  # wget exit 8 = the server answered with an HTTP error, which still proves reach.
-  verbose "Checking backend connectivity to $1..."
-  _rc=0
-  wget -q --spider -T 10 -t 1 "$1" 2>/dev/null || _rc=$?
-  if [ "$_rc" -eq 0 ] || [ "$_rc" -eq 8 ]; then
-    verbose "Backend $1 is reachable."
-    return 0
-  fi
-  info "${bold}${yellow}Warning:${normal} could not reach the backend at $1 (wget exit $_rc)."
-  info "Verify the scheme/port and any firewall between here and the backend."
-  info "The agent will keep retrying, but can't register or ship data until this connects."
-}
-
 opt_hostname='localhost'
-opt_account='00000000-0000-0000-0000-000000000000'
-opt_registration_token=''
+opt_account='00000000-0000-0000-0000-000000000001'
+# Read from the environment too, so the token can be supplied without landing in
+# shell history or in the process list.
+opt_registration_token="${LOGSHIP_REGISTRATION_TOKEN:-}"
 opt_data_root='/logship'
 opt_path='/opt/logship'
+opt_bin_dir='/usr/local/bin'
 opt_database_port='5000'
-opt_database_password="$(head /dev/urandom | tr -dc 'a-zA-Z0-9' | head -c 10)"
+# LC_ALL=C because BSD/macOS tr rejects the raw bytes from urandom as invalid
+# multibyte input ("Illegal byte sequence") under a UTF-8 locale.
+opt_database_password="$(head /dev/urandom | LC_ALL=C tr -dc 'a-zA-Z0-9' | head -c 24)"
 opt_frontend_port='8000'
 opt_tag="latest"
 opt_agent=''
 opt_database=''
 opt_frontend=''
+opt_logsh=''
 opt_noinstall=''
 opt_verbose=''
 opt_help=''
@@ -314,13 +313,19 @@ while [ "$1" != "$EOL" ]; do
   -a | --agent) opt_agent=true ;;
   -d | --database) opt_database=true ;;
   -f | --frontend) opt_frontend=true ;;
-  -c | --cli) err "CLI installation is not supported by this installer. Install logsh separately." ;;
+  -c | --cli) opt_logsh=true ;;
 
   # Install options
   -p | --path)
     check "$1" "$opt"
     opt_path="${1%%/}"
     explicit_opts="$explicit_opts path"
+    shift
+    ;;
+  --bin-dir)
+    check "$1" "$opt"
+    opt_bin_dir="${1%%/}"
+    explicit_opts="$explicit_opts bin-dir"
     shift
     ;;
   --hostname)
@@ -412,7 +417,7 @@ fi
 
 # Remember whether the user explicitly picked components before we prompt/default.
 components_explicit=false
-if [ -n "$opt_agent" ] || [ -n "$opt_database" ] || [ -n "$opt_frontend" ]; then
+if [ -n "$opt_agent" ] || [ -n "$opt_database" ] || [ -n "$opt_frontend" ] || [ -n "$opt_logsh" ]; then
   components_explicit=true
 fi
 
@@ -423,6 +428,7 @@ interactive_config() {
     if ask_yn 'Install the logship database?' Y; then opt_database=true; fi
     if ask_yn 'Install the logship frontend?' Y; then opt_frontend=true; fi
     if ask_yn 'Install the logship agent?' Y; then opt_agent=true; fi
+    if ask_yn 'Install logsh, the logship CLI?' N; then opt_logsh=true; fi
   fi
 
   was_set hostname || opt_hostname="$(ask 'Hostname' "$opt_hostname")"
@@ -431,12 +437,15 @@ interactive_config() {
     opt_path="${opt_path%%/}"
   fi
 
-  if [ "$opt_database" = 'true' ]; then
+  # The agent and frontend need the database port too: it is how they address
+  # the backend, whether or not that backend is being installed here.
+  if [ "$opt_database" = 'true' ] || [ "$opt_frontend" = 'true' ] || [ "$opt_agent" = 'true' ]; then
     was_set database-port || opt_database_port="$(ask_port 'Database listen port' "$opt_database_port")"
-    if ! was_set data-root; then
-      opt_data_root="$(ask 'Data directory' "$opt_data_root")"
-      opt_data_root="${opt_data_root%%/}"
-    fi
+  fi
+
+  if [ "$opt_database" = 'true' ] && ! was_set data-root; then
+    opt_data_root="$(ask 'Data directory' "$opt_data_root")"
+    opt_data_root="${opt_data_root%%/}"
   fi
 
   if [ "$opt_frontend" = 'true' ]; then
@@ -447,6 +456,11 @@ interactive_config() {
     was_set account || opt_account="$(ask_guid 'Account GUID the agent ships to' "$opt_account")"
     was_set registration-token || opt_registration_token="$(ask_secret 'Agent registration token (blank for none)' "$opt_registration_token")"
   fi
+
+  if [ "$opt_logsh" = 'true' ] && ! was_set bin-dir; then
+    opt_bin_dir="$(ask 'logsh install directory' "$opt_bin_dir")"
+    opt_bin_dir="${opt_bin_dir%%/}"
+  fi
 }
 
 was_interactive=false
@@ -455,15 +469,17 @@ if is_interactive; then
   interactive_config
 fi
 
-# Default install to true if none are specified (unattended run, no components chosen).
-if [ "$was_interactive" != 'true' ] && [ -z "$opt_agent" ] && [ -z "$opt_database" ] && [ -z "$opt_frontend" ]; then
+# Default install to true if none are specified (unattended run, no components
+# chosen). logsh is opt-in: it is a client, not part of the server install.
+if [ "$was_interactive" != 'true' ] && [ "$components_explicit" != 'true' ]; then
   opt_agent=true
   opt_database=true
   opt_frontend=true
 fi
 
-if [ "$opt_agent" != 'true' ] && [ "$opt_database" != 'true' ] && [ "$opt_frontend" != 'true' ]; then
-  err "No components selected to install. Choose the agent, database, and/or frontend."
+if [ "$opt_agent" != 'true' ] && [ "$opt_database" != 'true' ] &&
+  [ "$opt_frontend" != 'true' ] && [ "$opt_logsh" != 'true' ]; then
+  err "No components selected to install. Choose the agent, database, frontend, and/or logsh."
 fi
 
 # Sanitize the identifier values written into the JSON config. Hostnames, GUIDs,
@@ -478,7 +494,14 @@ opt_registration_token=$(printf '%s' "$opt_registration_token" | tr -d '[:space:
 # Derive the backend URL (scheme-aware) and a bare host for display messages.
 # Accepts a pasted URL from both interactive and --hostname input.
 opt_backend_url="$(backend_url "$opt_hostname" "$opt_database_port")"
+opt_site_root="$(backend_url "$opt_hostname" "$opt_frontend_port")"
 display_host="$(clean_hostname "$opt_hostname")"
+
+# True when any component needs a systemd unit. logsh is just a binary on PATH.
+installs_a_service=false
+if [ "$opt_agent" = 'true' ] || [ "$opt_database" = 'true' ] || [ "$opt_frontend" = 'true' ]; then
+  installs_a_service=true
+fi
 
 ensure() {
   if ! "$@"; then err "command failed: $*"; fi
@@ -511,34 +534,65 @@ check_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
+# Set by need_downloader(). Neither tool is universal — macOS ships curl and no
+# wget, minimal Linux images frequently the reverse — so use whichever is there.
+downloader=''
+wget_has_tls_opts='false'
+
+need_downloader() {
+  if check_cmd curl; then
+    downloader='curl'
+  elif check_cmd wget; then
+    downloader='wget'
+    if wget --help 2>&1 | grep -q -- '--https-only'; then
+      wget_has_tls_opts='true'
+    else
+      info "${bold}${yellow}Warning:${normal} the installed wget version can't pin TLS; downloads are not guaranteed secure."
+    fi
+  else
+    err "Install ${bold}curl${normal} or ${bold}wget${normal} to continue."
+  fi
+  verbose "Downloading with $downloader."
+}
+
+fetch() {
+  # fetch <url> <destination-file>
+  # https is pinned across the whole exchange, redirects included: the release
+  # hosts redirect, and without this a redirect could quietly downgrade the
+  # download to plain http. Both tools fail on an HTTP error rather than writing
+  # the error page out as if it were the payload.
+  if [ "$downloader" = 'curl' ]; then
+    ensure curl --proto '=https' --tlsv1.2 --retry 3 --fail --location \
+      --progress-bar --output "$2" "$1"
+  elif [ "$wget_has_tls_opts" = 'true' ]; then
+    ensure wget -q --https-only --secure-protocol=TLSv1_2 -O "$2" "$1"
+  else
+    ensure wget -q -O "$2" "$1"
+  fi
+}
+
 run_or_sudo() {
-  # Root: run directly. Non-root: go straight to sudo — trying the command bare
-  # first makes tools like systemctl spawn an interactive polkit password agent,
-  # which blocks or fails on passwordless-sudo hosts. No sudo: try directly and
-  # hope the target is user-writable.
-  # ponytail: sudo is used for every privileged op when non-root, even a
-  # user-writable target; fine for a system installer.
   if [ "$(id -u)" -eq 0 ]; then
     ensure "$@"
-    verbose "Executed \"$*\"."
+    verbose "Executed \`$*\`."
   elif check_cmd sudo; then
-    info "Elevated permission required to execute \"$*\"."
+    info "Elevated permission required to execute \`$*\`."
     ensure sudo "$@"
-    info "${cyan}[sudo]${normal} Executed \"$*\"."
+    info "${cyan}[sudo]${normal} Executed \`$*\`."
   elif "$@" 2>/dev/null; then
-    verbose "Executed \"$*\"."
+    verbose "Executed \`$*\`."
   else
-    err "Command failed and sudo is unavailable: $*"
+    err "Command failed and sudo is unavailable: \`$*\`"
   fi
 }
 
 systemd_install() {
   verbose "Creating unit file for $1"
-  tempfile="$(mktemp -t "$1-XXXXXXXXXXXXXXXX")"
+  tempfile="$(mktemp "${TMPDIR:-/tmp}/$1-XXXXXXXXXXXXXXXX")"
   cat <<EOF >"$tempfile"
 [Unit]
 Description=$1
-Documentation=https://logship.io/
+Documentation=https://docs.logship.io/
 
 [Service]
 ExecStart=$2/$3
@@ -551,11 +605,82 @@ StandardError=journal
 WantedBy=multi-user.target
 EOF
   run_or_sudo mv -f "$tempfile" "/lib/systemd/system/$1.service"
+  run_or_sudo systemctl daemon-reload
+}
+
+systemd_setup() {
+  _service="$1"
+  if systemctl list-unit-files | grep -q "^$_service.service"; then
+    verbose "The $_service service already exists"
+    if systemctl is-active --quiet "$_service"; then
+      run_or_sudo systemctl stop "$_service"
+      verbose "Stopped the $_service service."
+    else
+      verbose "The $_service service is not running."
+    fi
+  else
+    verbose "The $_service service does not exist."
+    systemd_install "$_service" "$2" "$3"
+  fi
+
+  run_or_sudo systemctl enable "$_service.service"
+}
+
+download_ar_release() {
+  # download_ar_release <service> <dest-dir> <exe> -> fetch the build of a
+  # logship service matching this host from the artifact host and unpack it into
+  # <dest-dir>. The shipped appsettings are dropped first so an existing local
+  # configuration is never clobbered by the release's defaults.
+  _service="$1"
+  _dest="$2"
+  _exe="$3"
+  _url="https://ar.logship.io/release/${_service}/${operating_system}-${architecture}/${opt_tag}"
+  _tempdir="$(mktemp -d "${TMPDIR:-/tmp}/installer-$_service-XXXXXXXXXXXXXXXX")"
+
+  verbose "Using temporary directory $_tempdir"
+  info "Downloading $_service..."
+  verbose "Download URL: $_url"
+  fetch "$_url" "$_tempdir/release.zip"
+  verbose "Downloaded $_service."
+
+  verbose "Extracting files..."
+  ensure unzip -qq "$_tempdir/release.zip" -d "$_tempdir/extract"
+  rm -f "$_tempdir/extract/appsettings.json" "$_tempdir/extract/appsettings.Development.json"
+
+  run_or_sudo mkdir -p "$_dest"
+  run_or_sudo cp -rf "$_tempdir/extract/." "$_dest"
+  run_or_sudo chmod +x "$_dest/$_exe"
+
+  verbose "Cleaning up $_tempdir"
+  rm -rf "$_tempdir"
+}
+
+config_written='false'
+
+install_config() {
+  # install_config <target> <writer-function> -> write the configuration unless
+  # one is already there; --overwrite replaces it. Sets config_written so the
+  # caller can report on a fresh config (returning non-zero would trip set -e).
+  config_written='false'
+  if [ ! -e "$1" ]; then
+    "$2" "$1"
+    config_written='true'
+    return 0
+  fi
+
+  if [ "$opt_overwrite" = 'true' ]; then
+    info "--overwrite: Overwriting existing configuration \"$1\"."
+    "$2" "$1"
+    config_written='true'
+    return 0
+  fi
+
+  verbose "Configuration \"$1\" already exists. Use --overwrite to overwrite existing configuration."
 }
 
 write_agent_config() {
   verbose "Writing agent configuration to $1"
-  tempfile="$(mktemp -t "agent-config-XXXXXXXXXXXXXXXX")"
+  tempfile="$(mktemp "${TMPDIR:-/tmp}/agent-config-XXXXXXXXXXXXXXXX")"
   cat <<EOF >"$tempfile"
 {
   "Kestrel": {
@@ -669,53 +794,28 @@ EOF
 install_agent() {
   agent_path="$opt_path/agent"
   service_name="logship-agent"
-  config="appsettings.json"
   exe="Logship.Agent.ConsoleHost"
   file="LogshipAgent-$operating_system-$architecture.zip"
-  tempdir="$(mktemp -d -t "installer-$service_name-XXXXXXXXXXXXXXXX")"
+  tempdir="$(mktemp -d "${TMPDIR:-/tmp}/installer-$service_name-XXXXXXXXXXXXXXXX")"
 
   verbose "Using temporary directory $tempdir"
   info "Downloading $service_name..."
-  ensure wget "https://github.com/logship-io/logship-agent/releases/latest/download/$file" -P "$tempdir" -q --show-progress
+  fetch "https://github.com/logship-io/logship-agent/releases/latest/download/$file" "$tempdir/$file"
   verbose "Downloaded $service_name."
-  run_or_sudo mkdir -p "$agent_path"
 
   verbose "Extracting files..."
   ensure unzip -qq "$tempdir/$file" -d "$tempdir/extract"
+  run_or_sudo mkdir -p "$agent_path"
   run_or_sudo cp -f "$tempdir/extract/$exe" "$agent_path/$exe"
   run_or_sudo chmod +x "$agent_path/$exe"
 
   verbose "Cleaning up $tempdir"
   rm -rf "$tempdir"
 
-  if [ ! -e "$agent_path/$config" ] && [ -z "$opt_overwrite" ]; then
-    write_agent_config "$agent_path/$config"
-  else
-    if [ "$opt_overwrite" = 'true' ]; then
-      info "--overwrite: Overwriting existing agent configuration."
-      write_agent_config "$agent_path/$config"
-    else
-      verbose "Agent configuration \"$agent_path/$config\" already exists. Use --overwrite to overwrite existing configuration."
-    fi
-  fi
+  install_config "$agent_path/appsettings.json" write_agent_config
 
   if [ -z "$opt_noinstall" ]; then
-    if systemctl list-unit-files | grep -q "^$service_name.service"; then
-      verbose "The $service_name service already exists"
-      # Check if the service is running
-      if systemctl is-active --quiet "$service_name"; then
-        # Stop the service
-        sudo systemctl stop "$service_name"
-        verbose "Stopped the $service_name service."
-      else
-        verbose "The $service_name service is not running."
-      fi
-    else
-      verbose "The $service_name service does not exist."
-      systemd_install "$service_name" "$opt_path/agent" "$exe"
-    fi
-
-    run_or_sudo systemctl enable "$service_name.service"
+    systemd_setup "$service_name" "$agent_path" "$exe"
     # Don't auto-start the agent: let the user review/edit the config first.
     # The final install message tells them how to start it.
   else
@@ -727,10 +827,11 @@ install_agent() {
 
 write_database_config() {
   verbose "Writing database configuration to $1"
-  tempfile="$(mktemp -t "database-XXXXXXXXXXXXXXXX")"
+  tempfile="$(mktemp "${TMPDIR:-/tmp}/database-XXXXXXXXXXXXXXXX")"
   cat <<EOF >"$tempfile"
 {
   "DataRoot": "$opt_data_root",
+  "SiteRoot": "$opt_site_root",
   "ListenPort": $opt_database_port,
   "agent": {
     "udpMetricsEndpoint": "127.0.0.1:49999"
@@ -817,8 +918,7 @@ write_database_config() {
         "jwt": {
           "enable": true,
           "issuer": "logship",
-          "audience": "logship",
-          "signingKey": "Default signing key for your application. You should change this in a production environment."
+          "audience": "logship"
         }
       },
       "messengerService": {
@@ -832,6 +932,42 @@ write_database_config() {
       },
       "evaluatorRunnerService": {
         "enable": true
+      },
+      "blobStorageService": {
+        "enable": true,
+        "dataPath": "blobs",
+        "maximumExtentBytes": 1048576,
+        "maximumSegmentBytes": 8388608,
+        "maximumAccountBytes": 1073741824,
+        "maximumObjects": 10000,
+        "maximumSessions": 100,
+        "maximumQueuedOperations": 16,
+        "maximumReaders": 8,
+        "maximumMetadataBytes": 65536,
+        "physicalReserveBytes": 134217728,
+        "maintenanceReserveBytes": 67108864,
+        "maximumOpenPartitions": 8,
+        "maximumConcurrentTransfers": 2,
+        "maximumQueuedRequests": 16,
+        "maximumConcurrentMaintenance": 1,
+        "maximumQueuedMaintenance": 4,
+        "metadataCacheKiB": 4096,
+        "metadataBusyTimeoutSeconds": 5,
+        "maximumRecordBytes": 1048576,
+        "maximumRecordReferences": 64,
+        "maximumIndexedFileRows": 1024,
+        "maximumPendingRecordBytes": 16777216,
+        "maximumPendingRecords": 100,
+        "maximumCleaningExtents": 128,
+        "maximumRetirementEntries": 100,
+        "maximumMaintenanceOperations": 64,
+        "uploadInactivity": "00:15:00",
+        "attachmentDeadline": "00:15:00",
+        "maximumSegmentAge": "00:05:00",
+        "preparationTimeout": "00:05:00",
+        "maximumDownloadDuration": "00:05:00",
+        "durabilityTimeout": "00:01:00",
+        "maintenanceInterval": "00:00:05"
       },
       "setupService": {
         "enable": true,
@@ -855,7 +991,7 @@ write_database_config() {
             ],
             "defaultAccounts": [
               {
-                "accountName": "Default Account",
+                "accountId": "$opt_account",
                 "userPermissions": [
                   "Logship.Account.Admin"
                 ]
@@ -877,67 +1013,25 @@ EOF
 install_database() {
   database_path="$opt_path/database"
   service_name="logship-database"
-  config="appsettings.json"
   exe="Logship.Host.ConsoleHost"
-  file="${service_name}_${operating_system}-${architecture}.zip"
-  tempdir="$(mktemp -d -t "installer-$service_name-XXXXXXXXXXXXXXXX")"
 
-  verbose "Using temporary directory $tempdir"
-  info "Downloading $service_name..."
-  verbose "Download URL: https://ar.logship.io/release/${service_name}/${operating_system}-${architecture}/${opt_tag}"
-  ensure wget "https://ar.logship.io/release/${service_name}/${operating_system}-${architecture}/${opt_tag}" -P "$tempdir" -q --show-progress
-  verbose "Downloaded $service_name."
   run_or_sudo mkdir -p "$opt_data_root"
-  run_or_sudo mkdir -p "$database_path"
+  download_ar_release "$service_name" "$database_path" "$exe"
 
-  verbose "Extracting files..."
-  ensure unzip -qq "$tempdir/$opt_tag" -d "$tempdir/extract"
-  rm "$tempdir/extract/appsettings.json" 2>/dev/null
-  rm "$tempdir/extract/appsettings.Development.json" 2>/dev/null
-
-  run_or_sudo cp -rf "$tempdir/extract/." "$database_path"
-  run_or_sudo chmod +x "$database_path/$exe"
-
-  verbose "Cleaning up $tempdir"
-  rm -rf "$tempdir"
-
-  if [ ! -e "$database_path/$config" ] && [ -z "$opt_overwrite" ]; then
-    write_database_config "$database_path/$config"
-    database_config_updated='true'
-    database_password_updated='true'
+  # The provisioned admin password only takes effect on a fresh data directory;
+  # an existing one keeps whatever password it was set up with.
+  if [ -e "$database_path/appsettings.json" ] && [ "$opt_overwrite" = 'true' ] &&
+    [ -n "$(find "$opt_data_root" -mindepth 1 -maxdepth 1)" ]; then
+    info "The data directory is not empty. Admin password won't be updated. Delete datafiles files in \"$opt_data_root\" to reset to the password in configuration."
   else
-    if [ "$opt_overwrite" = 'true' ]; then
-      if [ -z "$(find "$opt_data_root" -mindepth 1 -maxdepth 1 -type f -o -type d)" ]; then
-        database_password_updated='true'
-      else
-        info "The data directory is not empty. Admin password won't be updated. Delete datafiles files in \"$opt_data_root\" to reset to the password in configuration."
-      fi
-
-      info "--overwrite: Overwriting existing database configuration."
-      write_database_config "$database_path/$config"
-      database_config_updated='true'
-    else
-      verbose "Database configuration \"$database_path/$config\" already exists. Use --overwrite to overwrite existing configuration."
-    fi
+    database_password_updated='true'
   fi
 
-  if [ -z "$opt_noinstall" ]; then
-    if systemctl list-unit-files | grep -q "^$service_name.service"; then
-      verbose "The $service_name service already exists"
-      # Check if the service is running
-      if systemctl is-active --quiet "$service_name"; then
-        # Stop the service
-        sudo systemctl stop "$service_name"
-        verbose "Stopped the $service_name service."
-      else
-        verbose "The $service_name service is not running."
-      fi
-    else
-      verbose "The $service_name service does not exist."
-      systemd_install "$service_name" "$opt_path/database" "$exe"
-    fi
+  install_config "$database_path/appsettings.json" write_database_config
+  database_config_updated="$config_written"
 
-    run_or_sudo systemctl enable "$service_name.service"
+  if [ -z "$opt_noinstall" ]; then
+    systemd_setup "$service_name" "$database_path" "$exe"
     run_or_sudo systemctl restart "$service_name.service"
   else
     verbose "Skipping installation of $service_name"
@@ -948,7 +1042,7 @@ install_database() {
 
 write_frontend_config() {
   verbose "Writing frontend configuration to $1"
-  tempfile="$(mktemp -t "frontend-XXXXXXXXXXXXXXXX")"
+  tempfile="$(mktemp "${TMPDIR:-/tmp}/frontend-XXXXXXXXXXXXXXXX")"
   cat <<EOF >"$tempfile"
 {
   "AllowedHosts": "*",
@@ -972,57 +1066,13 @@ EOF
 install_frontend() {
   frontend_path="$opt_path/frontend"
   service_name="logship-frontend"
-  config="appsettings.json"
   exe="fe-react"
-  file="${service_name}_${operating_system}-${architecture}.zip"
-  tempdir="$(mktemp -d -t "installer-$service_name-XXXXXXXXXXXXXXXX")"
 
-  run_or_sudo mkdir -p "$frontend_path"
-  verbose "Using temporary directory $tempdir"
-  info "Downloading $service_name..."
-  verbose "Download URL: https://ar.logship.io/release/${service_name}/${operating_system}-${architecture}/${opt_tag}"
-  ensure wget "https://ar.logship.io/release/${service_name}/${operating_system}-${architecture}/${opt_tag}" -P "$tempdir" -q --show-progress
-  verbose "Downloaded $service_name."
-
-  verbose "Extracting files..."
-  ensure unzip -qq "$tempdir/$opt_tag" -d "$tempdir/extract"
-  rm "$tempdir/extract/appsettings.json" 2>/dev/null
-  rm "$tempdir/extract/appsettings.Development.json" 2>/dev/null
-
-  run_or_sudo cp -rf "$tempdir/extract/." "$frontend_path"
-  run_or_sudo chmod +x "$frontend_path/$exe"
-
-  verbose "Cleaning up $tempdir"
-  rm -rf "$tempdir"
-
-  if [ ! -e "$frontend_path/$config" ] && [ -z "$opt_overwrite" ]; then
-    write_frontend_config "$frontend_path/$config"
-  else
-    if [ "$opt_overwrite" = 'true' ]; then
-      info "--overwrite: Overwriting existing frontend configuration."
-      write_frontend_config "$frontend_path/$config"
-    else
-      verbose "Frontend configuration \"$frontend_path/$config\" already exists. Use --overwrite to overwrite existing configuration."
-    fi
-  fi
+  download_ar_release "$service_name" "$frontend_path" "$exe"
+  install_config "$frontend_path/appsettings.json" write_frontend_config
 
   if [ -z "$opt_noinstall" ]; then
-    if systemctl list-unit-files | grep -q "^$service_name.service"; then
-      verbose "The $service_name service already exists"
-      # Check if the service is running
-      if systemctl is-active --quiet "$service_name"; then
-        # Stop the service
-        sudo systemctl stop "$service_name"
-        verbose "Stopped the $service_name service."
-      else
-        verbose "The $service_name service is not running."
-      fi
-    else
-      verbose "The $service_name service does not exist."
-      systemd_install "$service_name" "$opt_path/frontend" "$exe"
-    fi
-
-    run_or_sudo systemctl enable "$service_name.service"
+    systemd_setup "$service_name" "$frontend_path" "$exe"
     run_or_sudo systemctl restart "$service_name.service"
   else
     verbose "Skipping installation of $service_name"
@@ -1031,9 +1081,57 @@ install_frontend() {
   info "Configuration of $service_name complete."
 }
 
+logsh_target() {
+  # logsh releases are named by rust target triple rather than the
+  # "<os>-<arch>" the .NET services use, so map onto that here.
+  case "$architecture" in
+  x64) _cpu='x86_64' ;;
+  arm64) _cpu='aarch64' ;;
+  *) err "Unsupported architecture for logsh: $architecture" ;;
+  esac
+
+  if [ "$operating_system" = 'osx' ]; then
+    printf '%s-apple-darwin' "$_cpu"
+  elif ldd --version 2>&1 | grep -qi musl; then
+    printf '%s-unknown-linux-musl' "$_cpu"
+  else
+    printf '%s-unknown-linux-gnu' "$_cpu"
+  fi
+}
+
+install_logsh() {
+  target="$(logsh_target)"
+  url="https://github.com/logship-io/logsh/releases/latest/download/logsh-$target"
+  tempdir="$(mktemp -d "${TMPDIR:-/tmp}/installer-logsh-XXXXXXXXXXXXXXXX")"
+
+  verbose "Using temporary directory $tempdir"
+  info "Downloading logsh ($target)..."
+  verbose "Download URL: $url"
+  fetch "$url" "$tempdir/logsh"
+  ensure chmod +x "$tempdir/logsh"
+
+  if [ -n "$opt_noinstall" ]; then
+    ensure mv -f "$tempdir/logsh" ./logsh
+    rm -rf "$tempdir"
+    info "Downloaded logsh to \"./logsh\"."
+  else
+    run_or_sudo mkdir -p "$opt_bin_dir"
+    run_or_sudo mv -f "$tempdir/logsh" "$opt_bin_dir/logsh"
+    rm -rf "$tempdir"
+    info "Installed logsh to \"$opt_bin_dir/logsh\"."
+  fi
+}
+
 write_uninstall() {
   verbose "Writing uninstall script to $opt_path/uninstall.sh"
-  tempfile="$(mktemp -t "uninstall-XXXXXXXXXXXXXXXX")"
+  # logsh lives outside the install root, so it only gets removed when this run
+  # was the thing that put it on PATH.
+  logsh_removal=': # logsh was not installed by this run'
+  if [ "$opt_logsh" = 'true' ] && [ -z "$opt_noinstall" ]; then
+    logsh_removal="rm -f \"$opt_bin_dir/logsh\""
+  fi
+
+  tempfile="$(mktemp "${TMPDIR:-/tmp}/uninstall-XXXXXXXXXXXXXXXX")"
   cat <<EOF >"$tempfile"
 #!/bin/sh
 if [ "\$(id -u)" -ne 0 ]; then
@@ -1053,6 +1151,7 @@ case "\$choice" in
   rm -f /lib/systemd/system/logship-database.service
   rm -f /lib/systemd/system/logship-frontend.service
   systemctl daemon-reload
+  $logsh_removal
   rm -rf "$opt_path"
   echo "Done"
   exit 0
@@ -1067,13 +1166,23 @@ case "\$choice" in
   ;;
 esac
 EOF
+  run_or_sudo mkdir -p "$opt_path"
   run_or_sudo mv -f "$tempfile" "$opt_path/uninstall.sh"
   run_or_sudo chmod +x "$opt_path/uninstall.sh"
 }
 
 main() {
-  need_cmds chmod cp echo find grep head id mkdir mktemp mv rm rmdir sudo tee tr uname unzip wget
-  if [ -z "$opt_noinstall" ]; then
+  need_cmds chmod cp grep head id mkdir mktemp mv rm tr uname
+  need_downloader
+  if [ "$installs_a_service" = 'true' ]; then
+    need_cmd unzip
+  fi
+  if [ "$opt_database" = 'true' ]; then
+    need_cmd find
+  fi
+
+  # Only the services need systemd; logsh is just a binary on PATH.
+  if [ -z "$opt_noinstall" ] && [ "$installs_a_service" = 'true' ]; then
     if [ "$operating_system" != "linux" ]; then
       err "Service installation requires Linux with systemd. Re-run with --no-install on $operating_system."
     fi
@@ -1084,10 +1193,8 @@ main() {
   verbose_ship
   verbose "Root installation path: $opt_path"
 
-  if [ "$opt_agent" = 'true' ]; then
-    install_agent
-  fi
-
+  # The database goes first, so it is already listening by the time the frontend
+  # and agent come up pointing at it.
   if [ "$opt_database" = 'true' ]; then
     install_database
   fi
@@ -1096,10 +1203,19 @@ main() {
     install_frontend
   fi
 
-  write_uninstall
+  if [ "$opt_agent" = 'true' ]; then
+    install_agent
+  fi
+
+  if [ "$opt_logsh" = 'true' ]; then
+    install_logsh
+  fi
+
+  if [ "$installs_a_service" = 'true' ]; then
+    write_uninstall
+  fi
 
   info "Installation complete."
-  info "Uninstall by running \"${cyan}$opt_path/uninstall.sh${normal}\"."
   if [ "$opt_database" = 'true' ] && [ "$database_config_updated" = 'true' ]; then
     info "Your database is accessible at http://$display_host:$opt_database_port."
     if [ "$database_password_updated" = 'true' ]; then
@@ -1118,6 +1234,14 @@ main() {
     info "Review/edit the agent config at \"${cyan}$opt_path/agent/appsettings.json${normal}\"."
     if [ -z "$opt_noinstall" ]; then
       info "Then start the agent with \"${cyan}sudo systemctl start logship-agent${normal}\"."
+    fi
+  fi
+  if [ "$opt_logsh" = 'true' ] && [ -z "$opt_noinstall" ]; then
+    # A binary outside PATH silently looks like a failed install, so say so.
+    if check_cmd logsh; then
+      info "Run \"${cyan}logsh --help${normal}\" to get started."
+    else
+      info "${bold}${yellow}Warning:${normal} \"$opt_bin_dir\" is not on your PATH. Add it, or run \"$opt_bin_dir/logsh\" directly."
     fi
   fi
   if [ "$display_host" != 'localhost' ]; then
