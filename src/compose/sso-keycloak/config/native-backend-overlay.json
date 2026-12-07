@@ -1,0 +1,54 @@
+{
+  "SiteRoot": "http://localhost:8000",
+  "backend": {
+    "services": {
+      "accountsService": {
+        "oauth": {
+          "enable": true,
+          "defaultProviderId": "keycloak-local",
+          "providers": [
+            {
+              "id": "keycloak-local",
+              "displayName": "Keycloak",
+              "clientId": "logship-web",
+              "scope": "openid profile email",
+              "authority": "http://localhost:8080/realms/logship",
+              "metadataAddress": "http://localhost:8080/realms/logship/.well-known/openid-configuration",
+              "authorizeEndpoint": "http://localhost:8080/realms/logship/protocol/openid-connect/auth",
+              "tokenEndpoint": "http://localhost:8080/realms/logship/protocol/openid-connect/token",
+              "deviceEndpoint": "http://localhost:8080/realms/logship/protocol/openid-connect/auth/device",
+              "requireHttpsMetadata": false,
+              "validIssuers": [
+                "http://localhost:8080/realms/logship"
+              ],
+              "validAudiences": [
+                "logship-web"
+              ]
+            }
+          ],
+          "createDefaultUser": true,
+          "defaultUserAccount": "00000000-0000-0000-0000-000000000001",
+          "userIdClaimType": "sub",
+          "firstNameClaimType": "given_name",
+          "lastNameClaimType": "family_name",
+          "nickNameClaimType": "preferred_username",
+          "emailClaimType": "email",
+          "claimMappings": [
+            {
+              "claimType": "email",
+              "values": ["admin@logship.local"],
+              "permissions": ["Logship.Global.Admin"],
+              "allowPrivileged": true
+            },
+            {
+              "claimType": "groups",
+              "values": ["logship-admins"],
+              "permissions": ["Logship.Global.Admin"],
+              "allowPrivileged": true
+            }
+          ]
+        }
+      }
+    }
+  }
+}
