@@ -184,7 +184,6 @@ ask_yn() {
 
 ask_secret() {
   # ask_secret "prompt" "default" -> reads a secret without echoing it.
-  # The default is never displayed (it may be sensitive); empty input keeps it.
   printf "${bold}${blue}%s${normal}: " "$1" >/dev/tty
 
   # Turn off terminal echo around the read so the value never renders.
@@ -193,7 +192,7 @@ ask_secret() {
   read -r _answer </dev/tty
   [ -n "$_stty_saved" ] && stty "$_stty_saved" </dev/tty 2>/dev/null
 
-  printf '\n' >/dev/tty # echo was off, so emit the newline the user's Enter didn't
+  printf '\n' >/dev/tty 
   [ -z "$_answer" ] && _answer="$2"
   printf '%s' "$_answer"
 }
@@ -218,15 +217,6 @@ ask_port() {
   done
 }
 
-clean_hostname() {
-  # Strip a URL scheme and any /path, leaving a bare host for display messages.
-  # e.g. "https://example.logship.io/foo" -> "example.logship.io"
-  _host="${1#http://}"
-  _host="${_host#https://}"
-  _host="${_host%%/*}"
-  printf '%s' "$_host"
-}
-
 backend_url() {
   # backend_url "hostname" "port" -> full URL the agent/frontend use to reach
   # the backend. Honors an http(s):// scheme in the hostname: an https host
@@ -247,6 +237,14 @@ backend_url() {
   else
     printf 'http://%s:%s' "$_h" "$2" # http/bare: append port
   fi ;;
+  esac
+}
+
+is_local_url() {
+  # is_local_url "url" -> true when the URL points at this machine (loopback).
+  case "$1" in
+  *://localhost | *://localhost:* | *://127.0.0.1 | *://127.0.0.1:* | *://\[::1\] | *://\[::1\]:*) return 0 ;;
+  *) return 1 ;;
   esac
 }
 
@@ -273,8 +271,6 @@ ask_guid() {
 
 opt_hostname='localhost'
 opt_account='00000000-0000-0000-0000-000000000001'
-# Read from the environment too, so the token can be supplied without landing in
-# shell history or in the process list.
 opt_registration_token="${LOGSHIP_REGISTRATION_TOKEN:-}"
 opt_data_root='/logship'
 opt_path='/opt/logship'
@@ -491,11 +487,11 @@ opt_hostname=$(printf '%s' "$opt_hostname" | tr -d '[:space:]')
 opt_account=$(printf '%s' "$opt_account" | tr -d '[:space:]')
 opt_registration_token=$(printf '%s' "$opt_registration_token" | tr -d '[:space:]')
 
-# Derive the backend URL (scheme-aware) and a bare host for display messages.
-# Accepts a pasted URL from both interactive and --hostname input.
+# Derive the scheme-aware URLs. Accepts a pasted URL from both interactive and
+# --hostname input. These are also what we print, so the links users click match
+# what the services are actually configured with.
 opt_backend_url="$(backend_url "$opt_hostname" "$opt_database_port")"
 opt_site_root="$(backend_url "$opt_hostname" "$opt_frontend_port")"
-display_host="$(clean_hostname "$opt_hostname")"
 
 # True when any component needs a systemd unit. logsh is just a binary on PATH.
 installs_a_service=false
@@ -1217,7 +1213,7 @@ main() {
 
   info "Installation complete."
   if [ "$opt_database" = 'true' ] && [ "$database_config_updated" = 'true' ]; then
-    info "Your database is accessible at http://$display_host:$opt_database_port."
+    info "Your database is accessible at $opt_backend_url"
     if [ "$database_password_updated" = 'true' ]; then
       info "    Username: admin"
       info "    Password: $opt_database_password"
@@ -1226,7 +1222,7 @@ main() {
   fi
   if [ "$opt_frontend" = 'true' ]; then
     if systemctl is-active --quiet "logship-frontend"; then
-      info "Your frontend is accessible at http://$display_host:$opt_frontend_port"
+      info "Your frontend is accessible at $opt_site_root"
     fi
   fi
   if [ "$opt_agent" = 'true' ]; then
@@ -1244,7 +1240,14 @@ main() {
       info "${bold}${yellow}Warning:${normal} \"$opt_bin_dir\" is not on your PATH. Add it, or run \"$opt_bin_dir/logsh\" directly."
     fi
   fi
-  if [ "$display_host" != 'localhost' ]; then
+  if ! is_local_url "$opt_backend_url"; then
+    # A remote backend over plain http sends logs (and any registration token)
+    # unencrypted, and a forgotten https:// silently points at the wrong port.
+    case "$opt_backend_url" in
+    http://*)
+      info "${bold}${yellow}Warning:${normal} traffic to $opt_backend_url is unencrypted. If the backend is behind TLS, re-run with --hostname set to its https:// URL."
+      ;;
+    esac
     info "If you'd like to make your instance externally accessible, see https://docs.logship.io/database/v0.0.1/config/#backend for security guidance"
   fi
 }
